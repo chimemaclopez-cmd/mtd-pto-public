@@ -117,7 +117,7 @@ const LOFTIQ_LAST_VIEWED_KEY = 'mtdkpi:loftiq-last-viewed';
 // Bump this whenever pto-public.html gets a user-facing feature worth flagging - returning
 // reps whose credential.lastSeenVersion is behind this get a "what's new" popup on next
 // sign-in (see /api/my/whats-new-seen) instead of the full first-time welcome tour.
-const PORTAL_VERSION = '2.3.110';
+const PORTAL_VERSION = '2.3.111';
 const STATUS_WALL_KEY = process.env.STATUS_WALL_KEY || '';
 const STATUS_WALL_COOKIE_NAME = 'status_wall_key';
 const ROSTER_CONTACT_FIELDS = ['nickname','contactNumber','contactEmail','emergencyContactName','emergencyContactRelationship','emergencyContactNumber','currentResidence','birthday'];
@@ -2440,14 +2440,22 @@ async function nicknameFor(email) {
 // direct reports (their own tickets only) - not rolled out to every team lead the way the
 // other TL tabs are. ticketAuditAccess() below is the single place both the tab-visibility
 // flag and all three routes derive "who can see what" from, so there's one rule, not several.
+// View-only exception: Helsing Fan (Wuhan engineering lead, Workbench) can read Mac's team list
+// to reconcile Workbench's open-ticket count with this one. He sees the list only - no Suggest
+// Resolution (that queues Zendesk/Jira/AI lookups) and no other admin access.
+const TICKET_AUDIT_VIEWER_EMAILS = new Set(['zequan.fan@lofty.com']);
 async function canUseTicketAudit(email) {
   const clean = ptoLogic.cleanEmail(email);
-  if (ADMIN_EMAILS.has(clean)) return true;
+  if (ADMIN_EMAILS.has(clean) || TICKET_AUDIT_VIEWER_EMAILS.has(clean)) return true;
   const roster = await loadRosterSnapshot();
   const me = (roster.records || []).find(x => ptoLogic.cleanEmail(x.employeeEmail) === clean);
   return Boolean(me) && ADMIN_EMAILS.has(ptoLogic.cleanEmail(me.teamLeadEmail));
 }
 function ticketAuditAccess(identity, roster, session) {
+  if (TICKET_AUDIT_VIEWER_EMAILS.has(identity)) {
+    const memberEmails = new Set(scopedTeamMembers(roster, 'mac@lofty.com', session, '', false).map(x => ptoLogic.cleanEmail(x.employeeEmail)));
+    return { allowed: memberEmails.size > 0, ownedEmails: memberEmails, isTeamView: true, readOnly: true };
+  }
   if (ADMIN_EMAILS.has(identity)) {
     const memberEmails = new Set(scopedTeamMembers(roster, identity, session, session.employeeName).map(x => ptoLogic.cleanEmail(x.employeeEmail)));
     return { allowed: memberEmails.size > 0, ownedEmails: memberEmails, isTeamView: true };
@@ -5772,7 +5780,7 @@ const server = http.createServer(async (req, res) => {
       if (!access.allowed) return json(res, 403, { ok: false, error: 'Not authorized.' });
       const snapshot = await loadTicketAuditSnapshot();
       const tickets = (snapshot.tickets || []).filter(t => access.ownedEmails.has(ptoLogic.cleanEmail(t.employeeEmail)));
-      return json(res, 200, { ok: true, isTeamView: access.isTeamView, generatedAt: snapshot.generatedAt || '', tickets });
+      return json(res, 200, { ok: true, isTeamView: access.isTeamView, readOnly: Boolean(access.readOnly), generatedAt: snapshot.generatedAt || '', tickets });
     }
 
     // Admin-only (Mac) - cross-checks the "Lofty TA Escalations" Teams GC against Zendesk's
@@ -5795,7 +5803,7 @@ const server = http.createServer(async (req, res) => {
       if (!ticketId) return json(res, 400, { ok: false, error: 'A ticket ID is required.' });
       const roster = await loadRosterSnapshot();
       const access = ticketAuditAccess(identity, roster, session);
-      if (!access.allowed) return json(res, 403, { ok: false, error: 'Not authorized.' });
+      if (!access.allowed || access.readOnly) return json(res, 403, { ok: false, error: access.readOnly ? 'View-only access.' : 'Not authorized.' });
       const snapshot = await loadTicketAuditSnapshot();
       const owned = (snapshot.tickets || []).some(t => String(t.ticketId) === ticketId && access.ownedEmails.has(ptoLogic.cleanEmail(t.employeeEmail)));
       if (!owned) return json(res, 403, { ok: false, error: 'That ticket is not in your backlog.' });
@@ -5810,7 +5818,7 @@ const server = http.createServer(async (req, res) => {
       if (!ticketId) return json(res, 400, { ok: false, error: 'A ticket ID is required.' });
       const roster = await loadRosterSnapshot();
       const access = ticketAuditAccess(identity, roster, session);
-      if (!access.allowed) return json(res, 403, { ok: false, error: 'Not authorized.' });
+      if (!access.allowed || access.readOnly) return json(res, 403, { ok: false, error: access.readOnly ? 'View-only access.' : 'Not authorized.' });
       const snapshot = await loadTicketAuditSnapshot();
       const owned = (snapshot.tickets || []).some(t => String(t.ticketId) === ticketId && access.ownedEmails.has(ptoLogic.cleanEmail(t.employeeEmail)));
       if (!owned) return json(res, 403, { ok: false, error: 'That ticket is not in your backlog.' });
