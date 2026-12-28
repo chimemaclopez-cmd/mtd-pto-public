@@ -98,12 +98,15 @@ async function main() {
     signal: AbortSignal.timeout(30000),
   });
   const startBody = await startRes.json().catch(() => ({}));
+  // Scores are only calculated from a refresh that finished. A new endDate has no ticket data until
+  // then, so calculating early saved zeros over good December ticket scores (2026-12-25 and -28).
+  let refreshed = false;
   if (!startRes.ok || startBody.ok === false) {
     console.error('[auto-recalculate-kpi] could not start metric-summaries refresh:', startBody.error || startRes.status);
-    console.error('[auto-recalculate-kpi] proceeding anyway - calculatePeriod() will use whatever cache already exists (may be stale).');
   } else {
     console.log(`[auto-recalculate-kpi] refresh job started (${startBody.message || 'running'}). Polling for completion...`);
-    const pollDeadline = Date.now() + 60 * 60 * 1000; // 1 hour hard ceiling
+    // Month-end refreshes have taken over 80 minutes. Stays under the 4-hour LaunchAgent interval.
+    const pollDeadline = Date.now() + 3 * 60 * 60 * 1000;
     let lastLoggedDone = -1;
     let consecutivePollFailures = 0;
     while (Date.now() < pollDeadline) {
@@ -111,7 +114,7 @@ async function main() {
       // A 15s per-request timeout, and a try/catch around the whole poll - without both, a
       // single wedged connection (e.g. the local server restarting mid-poll, which is exactly
       // what happened during testing) leaves this awaiting forever with the process sitting
-      // idle at ~0% CPU, looking alive but never progressing and never hitting the 1-hour
+      // idle at ~0% CPU, looking alive but never progressing and never hitting the
       // deadline check because it's stuck on the fetch() call itself, not the loop condition.
       let p;
       try {
@@ -136,14 +139,21 @@ async function main() {
       }
       if (p.status === 'Ready') {
         console.log('[auto-recalculate-kpi] metric-summaries refreshed successfully.');
+        refreshed = true;
         break;
       }
-      if (p.status === 'Failed') {
+      // 'Stale' is how the proxy reports a refresh that failed and kept the previous cache.
+      if (p.status === 'Failed' || p.status === 'Stale') {
         console.error('[auto-recalculate-kpi] metric-summaries refresh failed:', p.error || '(no error message)');
-        console.error('[auto-recalculate-kpi] proceeding anyway - calculatePeriod() will use whatever cache already exists (may be stale/partial).');
         break;
       }
     }
+  }
+
+  if (!refreshed) {
+    console.error('[auto-recalculate-kpi] refresh did not finish - keeping the existing KPI scores (nothing calculated or synced).');
+    process.exitCode = 1;
+    return;
   }
 
   console.log('[auto-recalculate-kpi] computing KPI scores...');

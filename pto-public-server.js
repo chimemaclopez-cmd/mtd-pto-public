@@ -690,7 +690,13 @@ function serverDefaultAssignmentFor(employee) {
 }
 async function loadScheduleSnapshot() { return getSnapshot('schedules', 'mtdkpi:snapshot:schedules', { schedules: [], overrides: [] }); }
 async function loadAttendanceSnapshot() { return getSnapshot('attendance', 'mtdkpi:snapshot:attendance', { periods: {}, autoEntries: {} }); }
-async function loadKpiResultsSnapshot() { return getSnapshot('kpi-results', 'mtdkpi:snapshot:kpi-results', { periods: {} }); }
+// Future-dated periods are dropped for every reader: opening a KPI view with an end date that has not
+// happened yet saves a near-empty period, which then won every "latest period" pick ("Not Rated").
+async function loadKpiResultsSnapshot() {
+  const snapshot = await getSnapshot('kpi-results', 'mtdkpi:snapshot:kpi-results', { periods: {} });
+  const periods = snapshot.periods || {};
+  return { ...snapshot, periods: Object.fromEntries(currentPeriodKeys(Object.keys(periods)).map(key => [key, periods[key]])) };
+}
 async function loadSiteMetricsSnapshot() { return getSnapshot('site-metrics', 'mtdkpi:snapshot:site-metrics', { periods: {} }); }
 // No longer used for any displayed figure: Call Completion is always the CALCULATED value (callCompletionBucket in
 // zendesk-proxy.js), never a transcribed or imported report number. Kept only so an old snapshot read doesn't break.
