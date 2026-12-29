@@ -88,6 +88,12 @@ async function kvSadd(key, member) {
   return result;
 }
 
+async function kvSrem(key, member) {
+  const { result, error } = await command(['SREM', key, member]);
+  if (error) throw new Error(`Upstash SREM ${key} failed: ${error}`);
+  return result;
+}
+
 async function kvSmembers(key) {
   const { result, error } = await command(['SMEMBERS', key]);
   if (error) throw new Error(`Upstash SMEMBERS ${key} failed: ${error}`);
@@ -100,4 +106,4 @@ async function kvExpire(key, seconds) {
   return result;
 }
 
-module.exports = { isConfigured, kvGetJson, kvSetJson, kvDel, kvSadd, kvSmembers, kvExpire };
+module.exports = { isConfigured, kvGetJson, kvSetJson, kvDel, kvSadd, kvSrem, kvSmembers, kvExpire };

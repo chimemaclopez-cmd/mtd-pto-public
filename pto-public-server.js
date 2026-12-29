@@ -7603,6 +7603,8 @@ if (require.main === module) {
     console.log(`Public PTO server running on port ${PORT}`);
     console.log(`Reps sign in individually at: https://<your-render-host>/pto`);
     if (!ADMIN_KEY) console.log('Note: PTO_ADMIN_KEY is not set - the admin credential-reset endpoint will refuse all requests until it is configured.');
+    // Good CSAT shoutouts to the Kudos GC - off until KUDOS_WEBHOOK_URL is set (see server/kudos-poster.js).
+    require('./server/kudos-poster.js').createKudosPoster({ cloudStore, zendeskApiFetch, loadRoster: loadRosterSnapshot, webhookUrl: (process.env.KUDOS_WEBHOOK_URL || '').trim() }).start();
     // DISABLED 2026-09-30 (Mac): Huddle Log no longer sends the weekly report anywhere - it's
     // generate/preview only now (see previewHuddleReport route). huddleReportTick()/
     // sendHuddleWeeklyReport() are left intact below in case sending gets reinstated later.
