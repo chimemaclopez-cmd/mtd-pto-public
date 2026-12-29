@@ -1,10 +1,12 @@
 'use strict';
-// Team CSAT for the Holiday Heroes contest: the contest dates and the current month to date (both are contest conditions, Mac 2026-12-30).
+// Team CSAT for the Holiday Heroes contest: the contest dates and December month to date (both are contest conditions).
+// The month is December only, also after January 1 (Mac, 2026-12-30).
 // Used by server/kudos-poster.js (Kudos GC card) and scripts/power-hour-leaderboard.js (leaderboard page and the Mac's backup post).
 //
 // One result per ticket: the date of its first Good/Bad rating decides the period, its latest score counts. For a ticket that was ever
 // rated Bad, the owner is whoever held it when it was rated, so a lead who takes it over for recovery does not move it off the team.
 const CONTEST_START = '2026-12-23', CONTEST_END = '2027-01-05';
+const MTD_START = '2026-12-01', MTD_END = '2026-12-31', MTD_LABEL = 'Dec';
 const TEAMS = { 'Reymark "Mac" Lopez': 'Mac', 'Jill Sacopon': 'Jill', 'Von Raphael Manlapaz': 'Von', 'Chris Jannou Gonzales': 'Chris' };
 // The attendance workbook lists Anthony Go under Von; the portal roster still says Jean Garcia.
 const TEAM_OVERRIDES = { 'anthony.go': 'Von' };
@@ -41,7 +43,7 @@ async function heldBefore(zget, id) {
 }
 
 async function computeTeamCsat({ zget, roster, now = Date.now() }) {
-  const today = etDate(now), monthStart = `${today.slice(0, 7)}-01`, from = [CONTEST_START, monthStart].sort()[0];
+  const from = [CONTEST_START, MTD_START].sort()[0];
   // 14 days of lookback so a rating first given before the period and changed during it is not mistaken for a new one.
   const byTicket = new Map();
   for (const r of (await ratingsSince(zget, Date.parse(`${from}T05:00:00Z`) - 14 * 864e5)).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
@@ -62,16 +64,16 @@ async function computeTeamCsat({ zget, roster, now = Date.now() }) {
     const holders = x.holders || [], date = etDate(x.first), score = x.final.score;
     let owner = employee(holders.length ? holders.at(-1) : tickets.get(x.id)?.assignee_id);
     if (isLead(owner) && holders.length) owner = holders.map(employee).filter(e => e && !isLead(e)).at(-1) || owner;
-    const row = rows.find(r => r.team === contestTeam(owner)), inContest = date >= CONTEST_START && date <= CONTEST_END;
-    if (date >= monthStart) month[score]++;
+    const row = rows.find(r => r.team === contestTeam(owner)), inContest = date >= CONTEST_START && date <= CONTEST_END, inMonth = date >= MTD_START && date <= MTD_END;
+    if (inMonth) month[score]++;
     if (inContest) ratings.push({ id: x.id, date, score, email: clean(owner?.employeeEmail), ticket: tickets.get(x.id) });
     if (!row) continue;
     if (inContest) row[score]++;
-    if (date >= monthStart) row[score === 'good' ? 'mtdGood' : 'mtdBad']++;
+    if (inMonth) row[score === 'good' ? 'mtdGood' : 'mtdBad']++;
   }
   for (const r of rows) { r.pct = pct(r.good, r.bad); r.mtdPct = pct(r.mtdGood, r.mtdBad); }
   const low = r => r.pct !== null && r.pct < 90;
   rows.sort((a, b) => low(a) - low(b) || b.good - a.good || a.bad - b.bad);
-  return { at: now, month: new Date(`${monthStart}T12:00:00Z`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }), rows, ratings, siteMonth: month };
+  return { at: now, month: MTD_LABEL, rows, ratings, siteMonth: month };
 }
 module.exports = { computeTeamCsat, ratingsSince, showMany, contestTeam, TEAMS, CONTEST_START, CONTEST_END, etDate };
