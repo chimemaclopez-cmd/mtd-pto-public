@@ -5,14 +5,15 @@
 //
 // zendesk-proxy.js on Mac's computer has the same feature as a backup. Two rules stop double posts:
 //   1. A ticket is claimed with an atomic SADD on the shared alert memory before posting. Only the caller that added it posts.
-//   2. The local poster stands down while HEARTBEAT_KEY is fresh. The heartbeat stops when a run or a post here fails.
+//   2. The local poster stands down while HEARTBEAT_KEY is fresh. The heartbeat stops when Teams refuses a post,
+//      or after MAX_FAILURES failed runs in a row. One busy moment in Zendesk (HTTP 429) must not hand over to the Mac (2026-12-31).
 //
 // The Holiday Heroes numbers come from team-csat.js, which the leaderboard page uses too.
 const { computeTeamCsat, ratingsSince, showMany, CONTEST_START, CONTEST_END, etDate } = require('./team-csat.js');
 const MEMORY_KEY = 'mtdkpi:teams-alert-memory', HEARTBEAT_KEY = 'mtdkpi:kudos-poster:heartbeat', STATUS_KEY = 'mtdkpi:kudos-poster:status', STANDINGS_KEY = 'mtdkpi:kudos-poster:standings';
 // Set to { at: <ms> } to have the standings posted once on their own at the next run. Ignored when over 30 minutes old.
 const REQUEST_KEY = 'mtdkpi:kudos-poster:post-standings';
-const TICK_MS = 3 * 60 * 1000, LOOKBACK_MS = 12 * 3600 * 1000, STANDINGS_MAX_AGE_MS = 24 * 3600 * 1000;
+const MAX_FAILURES = 3, TICK_MS = 3 * 60 * 1000, LOOKBACK_MS = 12 * 3600 * 1000, STANDINGS_MAX_AGE_MS = 24 * 3600 * 1000;
 const TEAM_ICONS = { Mac: '🟢', Jill: '🔵', Von: '🔴', Chris: '🟣' };
 const SHOUTOUT_FALLBACK_LINES = ['Left a good rating today - nice work!', 'Another satisfied customer, no notes needed.', 'Quietly excellent - a good rating says it all.', 'No comment needed - the good rating speaks for itself!', 'Customer approved, no further questions.', "Solid work - that good rating didn't happen by accident.", 'Another one in the win column. Nice work!', 'Good rating, zero drama - just great service.'];
 function stablePick(pool, key) { let h = 0; const s = String(key || ''); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return pool[Math.abs(h) % pool.length]; }
@@ -22,7 +23,8 @@ const plain = v => String(v ?? '').replace(/\s+/g, ' ').trim().replace(/<\/?at>/
 
 function createKudosPoster({ cloudStore, zendeskApiFetch, loadRoster, webhookUrl = '', fetchImpl = fetch, now = () => Date.now() }) {
   const enabled = /^https:\/\//.test(webhookUrl);
-  let running = false;
+  let running = false, failures = 0;
+  const teamsError = code => Object.assign(new Error(`Teams webhook returned HTTP ${code}.`), { refused: code >= 400 && code < 500 && code !== 429 });
 
   // ticket id -> { ticket, employee } for tickets held by someone active on the roster
   async function owners(ticketIds, roster) {
@@ -86,7 +88,7 @@ function createKudosPoster({ cloudStore, zendeskApiFetch, loadRoster, webhookUrl
     const table = await standings(roster); if (!table) return;
     const r = await send(card(standingsBlocks(table)));
     status.standingsPost = r.status;
-    if (!r.ok) throw new Error(`Teams webhook returned HTTP ${r.status}.`);
+    if (!r.ok) throw teamsError(r.status);
   }
   async function post(item, table) {
     const key = `teams-good-csat:${item.ticket.id}`;
@@ -96,7 +98,7 @@ function createKudosPoster({ cloudStore, zendeskApiFetch, loadRoster, webhookUrl
     const r = await send(buildMessage(item, table));
     if (!r.ok) {
       if (r.status >= 400 && r.status < 500) await cloudStore.kvSrem(MEMORY_KEY, key).catch(() => {}); // refused, so certainly not posted
-      throw new Error(`Teams webhook returned HTTP ${r.status}.`);
+      throw teamsError(r.status);
     }
     return true;
   }
@@ -117,12 +119,13 @@ function createKudosPoster({ cloudStore, zendeskApiFetch, loadRoster, webhookUrl
         const table = await standings(roster);
         for (const [i, item] of items.entries()) if (await post(item, i === items.length - 1 ? table : null)) status.posted++; // one table per batch
       }
-      status.ok = true;
+      status.ok = true; failures = 0;
       if (status.posted) console.log(`[kudos-poster] Posted ${status.posted} shoutout(s).`);
     } catch (error) {
+      status.failures = ++failures;
       status.error = String(error.message).replace(/https?:\/\/\S+/g, '[link]');
       console.error('[kudos-poster]', status.error);
-      if (enabled) await cloudStore.kvDel(HEARTBEAT_KEY).catch(() => {}); // let the local poster take over
+      if (enabled && (error.refused || failures >= MAX_FAILURES)) await cloudStore.kvDel(HEARTBEAT_KEY).catch(() => {}); // let the local poster take over
     } finally { running = false; }
     await cloudStore.kvSetJson(STATUS_KEY, status, { exSeconds: 7 * 86400 }).catch(() => {});
     return status;
